@@ -1,0 +1,359 @@
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { db, auth } from "../firebase";
+import Navbar from "../components/Navbar";
+import Footer from "../components/Footer";
+
+const collegeData = [
+  { name: "IIT Bombay", location: "Mumbai, Maharashtra", type: "IIT", cutoff: { jee: 100, gate: 800, cuet: 99 } },
+  { name: "IIT Delhi", location: "New Delhi", type: "IIT", cutoff: { jee: 99, gate: 850, cuet: 98 } },
+  { name: "IIT Madras", location: "Chennai, TN", type: "IIT", cutoff: { jee: 99, gate: 870, cuet: 97 } },
+  { name: "IIT Kharagpur", location: "Kharagpur, WB", type: "IIT", cutoff: { jee: 98, gate: 820, cuet: 96 } },
+  { name: "IIT Kanpur", location: "Kanpur, UP", type: "IIT", cutoff: { jee: 98, gate: 840, cuet: 95 } },
+  { name: "IIT Roorkee", location: "Roorkee, UK", type: "IIT", cutoff: { jee: 97, gate: 810, cuet: 94 } },
+  { name: "IIT Guwahati", location: "Guwahati, Assam", type: "IIT", cutoff: { jee: 97, gate: 800, cuet: 93 } },
+  { name: "NIT Trichy", location: "Trichy, TN", type: "NIT", cutoff: { jee: 95, gate: 750, cuet: 90 } },
+  { name: "NIT Surathkal", location: "Mangalore, KA", type: "NIT", cutoff: { jee: 96, gate: 760, cuet: 91 } },
+  { name: "NIT Warangal", location: "Warangal, TS", type: "NIT", cutoff: { jee: 95, gate: 740, cuet: 89 } },
+  { name: "NIT Calicut", location: "Calicut, KL", type: "NIT", cutoff: { jee: 94, gate: 720, cuet: 88 } },
+  { name: "IIIT Hyderabad", location: "Hyderabad, TS", type: "IIIT", cutoff: { jee: 99, gate: 900, cuet: 97 } },
+  { name: "IIIT Bangalore", location: "Bangalore, KA", type: "IIIT", cutoff: { jee: 98, gate: 880, cuet: 95 } },
+  { name: "IIIT Delhi", location: "New Delhi", type: "IIIT", cutoff: { jee: 97, gate: 860, cuet: 94 } },
+  { name: "BITS Pilani", location: "Pilani, RJ", type: "Private", cutoff: { jee: 95, gate: 850, cuet: 92 } },
+  { name: "VIT Vellore", location: "Vellore, TN", type: "Private", cutoff: { jee: 90, gate: 700, cuet: 85 } },
+  { name: "MIT Manipal", location: "Manipal, KA", type: "Private", cutoff: { jee: 88, gate: 680, cuet: 82 } },
+  { name: "SPIT Mumbai", location: "Mumbai, MH", type: "Private", cutoff: { jee: 92, gate: 750, cuet: 88 } },
+  { name: "Thapar University", location: "Patiala, PB", type: "Private", cutoff: { jee: 85, gate: 600, cuet: 78 } },
+  { name: "RVCE Bangalore", location: "Bangalore, KA", type: "Private", cutoff: { jee: 90, gate: 720, cuet: 86 } },
+];
+
+const examTypes = [
+  { value: "jee", label: "JEE Main" },
+  { value: "gate", label: "GATE" },
+  { value: "cuet", label: "CUET" },
+  { value: "12th", label: "12th Percentage" },
+];
+
+const categories = ["General", "OBC", "SC", "ST", "EWS"];
+const courses = ["B.Tech", "M.Tech", "B.E.", "M.S."];
+
+export default function CollegePredictor({ user }) {
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(false);
+  const [showResult, setShowResult] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const [formData, setFormData] = useState({
+    examType: "jee",
+    score: "",
+    category: "General",
+    course: "B.Tech",
+    twelfthScore: "",
+  });
+
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    setFormData((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const predictColleges = (data) => {
+    const score = parseFloat(data.score) || 0;
+    const twelfthScore = parseFloat(data.twelfthScore) || 0;
+    const examType = data.examType;
+
+    // Calculate college matches
+    const predicted = collegeData.map((college) => {
+      const cutoffScore = college.cutoff[examType] || 80;
+      const diff = score - cutoffScore;
+      let chance = "Low";
+      let percentage = 0;
+
+      if (diff >= 10) {
+        chance = "High";
+        percentage = Math.min(95, 80 + diff);
+      } else if (diff >= 0) {
+        chance = "Medium";
+        percentage = Math.min(85, 50 + diff * 3);
+      } else if (diff >= -10) {
+        chance = "Low";
+        percentage = Math.max(20, 40 + diff * 2);
+      } else {
+        chance = "Very Low";
+        percentage = Math.max(5, 20 + diff);
+      }
+
+      return {
+        ...college,
+        chance,
+        percentage: Math.round(percentage),
+        yourScore: score,
+        cutoff: cutoffScore,
+      };
+    });
+
+    // Sort by percentage
+    predicted.sort((a, b) => b.percentage - a.percentage);
+
+    // Separate into categories
+    const dream = predicted.filter((p) => p.percentage >= 70);
+    const possible = predicted.filter((p) => p.percentage >= 40 && p.percentage < 70);
+    const reach = predicted.filter((p) => p.percentage < 40);
+
+    return {
+      dream: dream.slice(0, 5),
+      possible: possible.slice(0, 5),
+      reach: reach.slice(0, 5),
+      totalColleges: predicted.length,
+    };
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+
+    try {
+      const prediction = predictColleges(formData);
+      setResult(prediction);
+      setShowResult(true);
+
+      // Save to localStorage
+      const collegeRecord = {
+        id: Date.now(),
+        date: new Date().toISOString(),
+        examType: formData.examType,
+        score: formData.score,
+        category: formData.category,
+        result: prediction,
+      };
+      const existingData = JSON.parse(localStorage.getItem("college_predictions") || "[]");
+      localStorage.setItem("college_predictions", JSON.stringify([collegeRecord, ...existingData].slice(0, 20)));
+
+      // Save to Firestore
+      if (auth.currentUser) {
+        try {
+          await addDoc(collection(db, "college_predictions"), {
+            userId: auth.currentUser.uid,
+            examType: formData.examType,
+            score: parseFloat(formData.score),
+            category: formData.category,
+            course: formData.course,
+            twelfthScore: parseFloat(formData.twelfthScore),
+            createdAt: serverTimestamp(),
+          });
+        } catch (e) {
+          console.log("Firestore save failed:", e);
+        }
+      }
+    } catch (error) {
+      console.error("Prediction error:", error);
+      alert("Failed to predict. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleReset = () => {
+    setFormData({
+      examType: "jee",
+      score: "",
+      category: "General",
+      course: "B.Tech",
+      twelfthScore: "",
+    });
+    setResult(null);
+    setShowResult(false);
+  };
+
+  const getChanceColor = (chance) => {
+    switch (chance) {
+      case "High": return "text-green-600 bg-green-50";
+      case "Medium": return "text-yellow-600 bg-yellow-50";
+      case "Low": return "text-orange-600 bg-orange-50";
+      default: return "text-red-600 bg-red-50";
+    }
+  };
+
+  const renderCollegeList = (colleges, title, color) => (
+    <div className="bg-white rounded-xl shadow-lg p-6">
+      <h3 className={`text-lg font-semibold mb-4 ${color}`}>{title}</h3>
+      {colleges.length > 0 ? (
+        <div className="space-y-3">
+          {colleges.map((college, idx) => (
+            <div key={idx} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+              <div>
+                <h4 className="font-medium text-gray-800">{college.name}</h4>
+                <p className="text-sm text-gray-500">{college.location} • {college.type}</p>
+              </div>
+              <div className="text-right">
+                <span className={`px-3 py-1 rounded-full text-sm font-medium ${getChanceColor(college.chance)}`}>
+                  {college.chance}
+                </span>
+                <p className="text-xs text-gray-400 mt-1">{college.percentage}%</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="text-gray-400 text-center py-4">No colleges in this category</p>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-gray-100">
+      <Navbar user={user} />
+
+      <main className="max-w-4xl mx-auto px-4 py-8">
+        <div className="flex items-center gap-2 mb-6">
+          <button onClick={() => navigate("/dashboard")} className="text-gray-500 hover:text-gray-700">
+            ← Back
+          </button>
+          <h1 className="text-2xl font-bold text-gray-800">College Predictor</h1>
+        </div>
+
+        {!showResult ? (
+          <div className="bg-white rounded-2xl shadow-xl p-8">
+            <div className="text-center mb-8">
+              <h2 className="text-xl font-semibold text-gray-800">Find Your Dream College</h2>
+              <p className="text-gray-500 mt-2">Enter your scores to predict admission chances</p>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-6">
+              <div className="grid md:grid-cols-2 gap-6">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Exam Type</label>
+                  <select
+                    name="examType"
+                    value={formData.examType}
+                    onChange={handleChange}
+                    className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none bg-white"
+                  >
+                    {examTypes.map((exam) => (
+                      <option key={exam.value} value={exam.value}>{exam.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    {formData.examType === "12th" ? "12th Percentage (%)" : "Score/Rank"}
+                  </label>
+                  <input
+                    type="number"
+                    name="score"
+                    value={formData.score}
+                    onChange={handleChange}
+                    required
+                    placeholder={formData.examType === "12th" ? "Enter percentage" : "Enter your score or rank"}
+                    className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  />
+                </div>
+
+                {formData.examType !== "12th" && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">12th Percentage (%)</label>
+                    <input
+                      type="number"
+                      name="twelfthScore"
+                      value={formData.twelfthScore}
+                      onChange={handleChange}
+                      placeholder="Enter 12th percentage"
+                      className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Category</label>
+                  <select
+                    name="category"
+                    value={formData.category}
+                    onChange={handleChange}
+                    className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none bg-white"
+                  >
+                    {categories.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Preferred Course</label>
+                  <select
+                    name="course"
+                    value={formData.course}
+                    onChange={handleChange}
+                    className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none bg-white"
+                  >
+                    {courses.map((course) => (
+                      <option key={course} value={course}>{course}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-lg font-semibold py-4 rounded-xl shadow-lg hover:shadow-xl transition-all"
+              >
+                {loading ? (
+                  <span className="flex items-center justify-center">
+                    <svg className="animate-spin -ml-1 mr-3 h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Analyzing...
+                  </span>
+                ) : (
+                  "Predict Colleges"
+                )}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-6 animate-fadeIn">
+            <div className="bg-white rounded-xl shadow-lg p-6 text-center">
+              <h3 className="text-xl font-semibold text-gray-800">Your Profile</h3>
+              <div className="flex justify-center gap-8 mt-4">
+                <div>
+                  <p className="text-gray-500 text-sm">Exam</p>
+                  <p className="text-lg font-semibold text-blue-600">{formData.examType.toUpperCase()}</p>
+                </div>
+                <div>
+                  <p className="text-gray-500 text-sm">Your Score</p>
+                  <p className="text-lg font-semibold text-green-600">{formData.score}</p>
+                </div>
+                <div>
+                  <p className="text-gray-500 text-sm">Category</p>
+                  <p className="text-lg font-semibold text-purple-600">{formData.category}</p>
+                </div>
+              </div>
+            </div>
+
+            {renderCollegeList(result.dream, "🎯 Dream Colleges (High Chance)", "text-green-600")}
+            {renderCollegeList(result.possible, "🚀 Possible Colleges (Medium Chance)", "text-yellow-600")}
+            {renderCollegeList(result.reach, "🔭 Reach Colleges (Low Chance)", "text-orange-600")}
+
+            <div className="flex gap-4">
+              <button
+                onClick={handleReset}
+                className="flex-1 bg-gray-800 hover:bg-gray-900 text-white font-semibold py-4 rounded-xl shadow-lg hover:shadow-xl transition-all"
+              >
+                Predict Again
+              </button>
+              <button
+                onClick={() => navigate("/dashboard")}
+                className="flex-1 bg-white border-2 border-gray-300 hover:border-gray-400 text-gray-700 font-semibold py-4 rounded-xl transition-all"
+              >
+                Go to Dashboard
+              </button>
+            </div>
+          </div>
+        )}
+      </main>
+      <Footer />
+    </div>
+  );
+}
